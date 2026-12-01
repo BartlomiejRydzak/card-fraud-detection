@@ -132,6 +132,37 @@ def evaluate(y_test, y_pred, y_pred_probability):
         "cost_20": cost_20,
     }
 
+
+# ===== DODANE: ręczna cross-walidacja, żeby uśrednić metryki ze wszystkich podziałów =====
+from sklearn.model_selection import StratifiedKFold
+
+cv = StratifiedKFold(n_splits=10, shuffle=True, random_state=0)
+
+def cross_validate_pipeline(pipeline, X, y, cv, threshold=0.8):
+    fold_results = []
+    for fold_idx, (train_idx, val_idx) in enumerate(cv.split(X, y), start=1):
+        X_fold_train, X_fold_val = X[train_idx], X[val_idx]
+        y_fold_train, y_fold_val = y[train_idx], y[val_idx]
+
+        pipeline.fit(X_fold_train, y_fold_train)
+
+        y_fold_proba = pipeline.predict_proba(X_fold_val)[:, 1]
+        y_fold_pred = (y_fold_proba >= threshold).astype(int)
+
+        metrics = evaluate(y_fold_val, y_fold_pred, y_fold_proba)
+        metrics["fold"] = fold_idx
+        fold_results.append(metrics)
+
+    return pd.DataFrame(fold_results)
+
+cv_metric_cols = [
+    "TN", "FP", "FN", "TP",
+    "accuracy", "precision", "recall", "f1",
+    "roc_auc", "pr_auc", "cost_5", "cost_10", "cost_20",
+]
+# ===== KONIEC DODANEGO BLOKU =====
+
+
 results = []
 
 for selection_name, selection_factory in selection_methods.items():
@@ -151,6 +182,16 @@ for selection_name, selection_factory in selection_methods.items():
                 verbose=0,
             )),
         ])
+
+        # ===== DODANE: liczymy CV na X_train/y_train, osobno od Twojego fit/predict poniżej =====
+        cv_fold_df = cross_validate_pipeline(pipeline, X_train, y_train, cv, threshold=0.8)
+        cv_mean = cv_fold_df[cv_metric_cols].mean()
+        cv_std = cv_fold_df[cv_metric_cols].std()
+
+        print("\n===== ŚREDNIE Z CV (10 foldów) =====")
+        for col in cv_metric_cols:
+            print(f"{col:10s}: {cv_mean[col]:.4f}  (+/- {cv_std[col]:.4f})")
+        # ===== KONIEC DODANEGO BLOKU =====
 
         pipeline.fit(X_train, y_train)
 
@@ -187,6 +228,8 @@ for selection_name, selection_factory in selection_methods.items():
             "n_features": k,
             "model": "FNN",
             "selected_features": ", ".join(map(str, selected_features)),
+            **{f"cv_{col}_mean": cv_mean[col] for col in cv_metric_cols},
+            **{f"cv_{col}_std": cv_std[col] for col in cv_metric_cols},
             **metrics,
         })
 

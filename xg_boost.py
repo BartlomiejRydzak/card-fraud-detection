@@ -121,4 +121,3 @@ print("\n===== KOSZT =====")
 print(f"Koszt przy FN = 5:  {cost_5}")
 print(f"Koszt przy FN = 10: {cost_10}")
 print(f"Koszt przy FN = 20: {cost_20}")
-

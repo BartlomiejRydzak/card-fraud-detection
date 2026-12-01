@@ -238,6 +238,77 @@ def evaluate(
     }
 
 
+# ===== DODANE: ręczna cross-walidacja dopasowana do autoencodera =====
+from sklearn.model_selection import StratifiedKFold
+
+cv = StratifiedKFold(n_splits=10, shuffle=True, random_state=0)
+
+cv_metric_cols = [
+    "TN", "FP", "FN", "TP",
+    "accuracy", "precision", "recall", "f1",
+    "roc_auc", "pr_auc", "cost_5", "cost_10", "cost_20",
+]
+
+def cross_validate_autoencoder(
+    X,
+    y,
+    selection_factory,
+    k,
+    cv,
+    percentile=95,
+    epochs=20,
+    batch_size=32,
+    validation_split=0.2,
+):
+    """
+    Odtwarza dokładnie Twój preprocessing + próg z percentyla, ale w pętli CV:
+    na każdym foldzie fit tylko na foldzie treningowym, próg liczony
+    z błędu rekonstrukcji NA TYM FOLDZIE treningowym, ewaluacja na foldzie walidacyjnym.
+    """
+    fold_results = []
+
+    for fold_idx, (train_idx, val_idx) in enumerate(cv.split(X, y), start=1):
+        X_fold_train, X_fold_val = X[train_idx], X[val_idx]
+        y_fold_train, y_fold_val = y[train_idx], y[val_idx]
+
+        minmax = MinMaxScaler()
+        selector = selection_factory(k)
+        scaler = StandardScaler()
+
+        X_fold_train_scaled = minmax.fit_transform(X_fold_train)
+        X_fold_val_scaled = minmax.transform(X_fold_val)
+
+        X_fold_train_selected = selector.fit_transform(X_fold_train_scaled, y_fold_train)
+        X_fold_val_selected = selector.transform(X_fold_val_scaled)
+
+        X_fold_train_processed = scaler.fit_transform(X_fold_train_selected)
+        X_fold_val_processed = scaler.transform(X_fold_val_selected)
+
+        autoencoder = KerasAutoencoder(
+            epochs=epochs,
+            batch_size=batch_size,
+            validation_split=validation_split,
+            verbose=0,
+        )
+        autoencoder.fit(X_fold_train_processed)
+
+        fold_train_error = autoencoder.reconstruction_error(X_fold_train_processed)
+        fold_val_error = autoencoder.reconstruction_error(X_fold_val_processed)
+
+        fold_threshold = np.percentile(fold_train_error, percentile)
+
+        y_fold_pred_probability = fold_val_error
+        y_fold_pred = (fold_val_error >= fold_threshold).astype(int)
+
+        metrics = evaluate(y_fold_val, y_fold_pred, y_fold_pred_probability)
+        metrics["fold"] = fold_idx
+        metrics["threshold"] = fold_threshold
+        fold_results.append(metrics)
+
+    return pd.DataFrame(fold_results)
+# ===== KONIEC DODANEGO BLOKU =====
+
+
 results = []
 
 
@@ -251,6 +322,26 @@ for selection_name, selection_factory in selection_methods.items():
             f"{k} FEATURES - AUTOENCODER"
         )
         print(f"{'=' * 60}")
+
+        # ===== DODANE: CV na X_train/y_train, osobno od Twojego kodu poniżej =====
+        cv_fold_df = cross_validate_autoencoder(
+            X_train,
+            y_train,
+            selection_factory,
+            k,
+            cv,
+            percentile=95,
+            epochs=20,
+            batch_size=32,
+            validation_split=0.2,
+        )
+        cv_mean = cv_fold_df[cv_metric_cols].mean()
+        cv_std = cv_fold_df[cv_metric_cols].std()
+
+        print("\n===== ŚREDNIE Z CV (10 foldów) =====")
+        for col in cv_metric_cols:
+            print(f"{col:10s}: {cv_mean[col]:.4f}  (+/- {cv_std[col]:.4f})")
+        # ===== KONIEC DODANEGO BLOKU =====
 
 
         # ----------------------------------------------------
@@ -445,6 +536,8 @@ for selection_name, selection_factory in selection_methods.items():
                 map(str, selected_features)
             ),
             "threshold": threshold,
+            **{f"cv_{col}_mean": cv_mean[col] for col in cv_metric_cols},
+            **{f"cv_{col}_std": cv_std[col] for col in cv_metric_cols},
             **metrics,
         })
 
